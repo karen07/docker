@@ -1,0 +1,70 @@
+name: Check scheduled container rebuilds
+
+on:
+  schedule:
+    # Wednesday: the Monday rebuilds can run longer than GitHub's 6 hour job
+    # limit, so their results are checked in a separate short job.
+    - cron: "0 2 * * 3"
+  workflow_dispatch:
+
+permissions:
+  actions: read
+
+jobs:
+  check:
+    name: Check scheduled rebuild results
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Find latest scheduled dispatch run
+        id: dispatch
+        run: |
+          run_id=$(gh run list --repo "$GITHUB_REPOSITORY" \
+            --workflow containers.yml --event schedule --limit 1 \
+            --json databaseId --jq '.[0].databaseId // empty')
+          if [ -z "$run_id" ]; then
+            echo "::error::No scheduled containers.yml run found"
+            exit 1
+          fi
+          echo "run_id=$run_id" >> "$GITHUB_OUTPUT"
+
+      - name: Download triggered run IDs
+        run: |
+          gh run download "${{ steps.dispatch.outputs.run_id }}" \
+            --repo "$GITHUB_REPOSITORY" --name triggered-runs \
+            --dir "$RUNNER_TEMP/triggered"
+
+      - name: Check triggered run conclusions
+        run: |
+          failed=0
+          errors=()
+          while read -r id; do
+            [ -n "$id" ] || continue
+            status=unknown
+            for _ in 1 2 3; do
+              if status=$(gh run view "$id" --repo "$GITHUB_REPOSITORY" \
+                --json status,conclusion \
+                --jq '.status + " " + (.conclusion // "-")'); then
+                break
+              fi
+              status=unknown
+              sleep 10
+            done
+            case "$status" in
+              "completed success")
+                ;;
+              completed*)
+                errors+=("::error::Run $id finished with: $status")
+                failed=1
+                ;;
+              *)
+                errors+=("::error::Run $id did not complete: $status")
+                failed=1
+                ;;
+            esac
+          done < "$RUNNER_TEMP/triggered/triggered-runs.txt"
+          if [ "${#errors[@]}" -gt 0 ]; then
+            printf '%s\n' "${errors[@]}"
+          fi
+          exit "$failed"

@@ -39,14 +39,30 @@ jobs:
     if: github.event_name == 'schedule'
     permissions:
       actions: write
+    env:
+      GH_TOKEN: ${{ github.token }}
     steps:
       - name: Trigger a run for each maintained branch
         run: |
+          : > "$RUNNER_TEMP/triggered-runs.txt"
           for ref in main openwrt-24.10 openwrt-25.12; do
-            gh workflow run containers.yml --repo "$GITHUB_REPOSITORY" -f ref="$ref"
+            output=$(gh workflow run containers.yml \
+              --repo "$GITHUB_REPOSITORY" -f ref="$ref" 2>&1) || true
+            id=$(printf '%s\n' "$output" | sed -n 's|.*/actions/runs/\([0-9][0-9]*\).*|\1|p' | tail -n 1)
+            if [ -z "$id" ]; then
+              echo "::error::Could not find the run id for $ref in: $output"
+              exit 1
+            fi
+            echo "$id" >> "$RUNNER_TEMP/triggered-runs.txt"
           done
-        env:
-          GH_TOKEN: ${{ github.token }}
+          cat "$RUNNER_TEMP/triggered-runs.txt"
+
+      - name: Save triggered run IDs
+        uses: actions/upload-artifact@v7
+        with:
+          name: triggered-runs
+          path: ${{ runner.temp }}/triggered-runs.txt
+          retention-days: 7
 
   generate_matrix:
     name: Set matrix
